@@ -11,11 +11,30 @@ class AppState extends ChangeNotifier {
   bool _isHighContrast = false;
   String? _currentUserName;
 
+  // Bluetooth & Sensor State
+  bool _isBluetoothConnected = false;
+
+  // Sensor values (defaults shown when Bluetooth is OFF)
+  int _moisture = 45;
+  double _soilTemp = 27.0;
+  double _humidity = 65.0;
+  int _nitrogen = 80;
+  int _phosphorus = 60;
+  int _potassium = 55;
+
   // Getters
   String get languageCode => _languageCode;
   bool get isLargeText => _isLargeText;
   bool get isHighContrast => _isHighContrast;
   String? get currentUserName => _currentUserName;
+
+  bool get isBluetoothConnected => _isBluetoothConnected;
+  int get moisture => _moisture;
+  double get soilTemp => _soilTemp;
+  double get humidity => _humidity;
+  int get nitrogen => _nitrogen;
+  int get phosphorus => _phosphorus;
+  int get potassium => _potassium;
 
   // Actions
   void setLanguage(String code) {
@@ -46,6 +65,59 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  void setBluetoothConnected(bool connected) {
+    if (_isBluetoothConnected != connected) {
+      _isBluetoothConnected = connected;
+      notifyListeners();
+    }
+  }
+
+  /// Called by BleService when new sensor data arrives via Bluetooth
+  void updateSensorData({
+    required int moisture,
+    required double soilTemp,
+    required double humidity,
+    required int nitrogen,
+    required int phosphorus,
+    required int potassium,
+  }) {
+    _moisture = moisture;
+    _soilTemp = soilTemp;
+    _humidity = humidity;
+    _nitrogen = nitrogen;
+    _phosphorus = phosphorus;
+    _potassium = potassium;
+    notifyListeners();
+  }
+
+  // Helper to get moisture status text
+  String getMoistureStatus() {
+    if (_moisture < 20) return getString('low');
+    if (_moisture < 40) return getString('suitable');
+    if (_moisture <= 70) return getString('optimal');
+    return getString('high');
+  }
+
+  String getTempStatus() {
+    if (_soilTemp < 15) return getString('low');
+    if (_soilTemp < 35) return getString('suitable');
+    return getString('high');
+  }
+
+  String getHumidityStatus() {
+    if (_humidity < 30) return getString('low');
+    if (_humidity < 60) return getString('suitable');
+    if (_humidity <= 80) return getString('optimal');
+    return getString('high');
+  }
+
+  String getNpkStatus() {
+    int avg = ((_nitrogen + _phosphorus + _potassium) / 3).round();
+    if (avg < 30) return getString('low');
+    if (avg < 70) return getString('balanced');
+    return getString('optimal');
+  }
+
   // Translations
   static final Map<String, Map<String, String>> _localizedValues = {
     'en': {
@@ -60,12 +132,15 @@ class AppState extends ChangeNotifier {
       'optimal': 'Optimal',
       'suitable': 'Suitable',
       'balanced': 'Balanced',
+      'low': 'Low',
+      'high': 'High',
       'home': 'Home',
       'sensors': 'Sensors',
       'chatbot': 'Chatbot',
       'crops': 'Crops',
       'live_updates': 'Live Updates Active',
       'temperature': 'Temperature',
+      'humidity': 'Air Humidity',
       'nutrient_levels': 'Nutrient Levels (NPK)',
       'nitrogen': 'Nitrogen',
       'phosphorus': 'Phosphorus',
@@ -109,11 +184,18 @@ class AppState extends ChangeNotifier {
       'register_here': 'Register here',
       'login_here': 'Login here',
       'invalid_phone': 'Please enter a valid phone number',
-      'user_not_found': 'No account found with this phone. Please register first.',
+      'user_not_found':
+          'No account found with this phone. Please register first.',
       'phone_already_registered': 'This phone number is already registered.',
       'registration_success': 'Registration successful! You can now login.',
       'smart_agriculture': 'Smart Agriculture',
       'fill_all_fields': 'Please fill name, village and phone number',
+      'bluetooth': 'Bluetooth',
+      'bt_connected': 'Connected',
+      'bt_disconnected': 'Disconnected',
+      'bt_scanning': 'Scanning...',
+      'live_from_device': 'Live from device',
+      'demo_values': 'Demo values',
     },
     'hi': {
       'app_title': 'स्मार्ट कृषि',
@@ -127,12 +209,15 @@ class AppState extends ChangeNotifier {
       'optimal': 'इष्टतम',
       'suitable': 'उपयुक्त',
       'balanced': 'संतुलित',
+      'low': 'कम',
+      'high': 'अधिक',
       'home': 'होम',
       'sensors': 'सेंसर',
       'chatbot': 'चैटबॉट',
       'crops': 'फसलें',
       'live_updates': 'लाइव अपडेट सक्रिय',
       'temperature': 'तापमान',
+      'humidity': 'वायु आर्द्रता',
       'nutrient_levels': 'पोषक तत्व स्तर (NPK)',
       'nitrogen': 'नाइट्रोजन',
       'phosphorus': 'फास्फोरस',
@@ -176,11 +261,18 @@ class AppState extends ChangeNotifier {
       'register_here': 'यहाँ रजिस्टर करें',
       'login_here': 'यहाँ लॉगिन करें',
       'invalid_phone': 'कृपया वैध मोबाइल नंबर दर्ज करें',
-      'user_not_found': 'इस नंबर से कोई खाता नहीं मिला। कृपया पहले रजिस्टर करें।',
+      'user_not_found':
+          'इस नंबर से कोई खाता नहीं मिला। कृपया पहले रजिस्टर करें।',
       'phone_already_registered': 'यह नंबर पहले से रजिस्टर्ड है।',
       'registration_success': 'रजिस्ट्रेशन सफल! अब आप लॉगिन कर सकते हैं।',
       'smart_agriculture': 'स्मार्ट कृषि',
       'fill_all_fields': 'कृपया नाम, गाँव और फोन नंबर भरें',
+      'bluetooth': 'ब्लूटूथ',
+      'bt_connected': 'कनेक्टेड',
+      'bt_disconnected': 'डिस्कनेक्टेड',
+      'bt_scanning': 'स्कैन हो रहा है...',
+      'live_from_device': 'डिवाइस से लाइव',
+      'demo_values': 'डेमो मान',
     },
     'te': {
       'app_title': 'స్మార్ట్ వ్యవసాయం',
@@ -194,12 +286,15 @@ class AppState extends ChangeNotifier {
       'optimal': 'సరైనది',
       'suitable': 'తగినది',
       'balanced': 'సమతుల్యమైనది',
+      'low': 'తక్కువ',
+      'high': 'ఎక్కువ',
       'home': 'హోమ్',
       'sensors': 'సెన్సార్ల',
       'chatbot': 'చాట్‌బాట్',
       'crops': 'పంటలు',
       'live_updates': 'లైవ్ అప్‌డేట్‌లు యాక్టివ్‌గా ఉన్నాయి',
       'temperature': 'ఉష్ణోగ్రత',
+      'humidity': 'గాలి తేమ',
       'nutrient_levels': 'పోషక స్థాయిలు (NPK)',
       'nitrogen': 'నైట్రోజన్',
       'phosphorus': 'భాస్వరం',
@@ -243,11 +338,20 @@ class AppState extends ChangeNotifier {
       'register_here': 'ఇక్కడ నమోదు చేయండి',
       'login_here': 'ఇక్కడ లాగిన్ అవండి',
       'invalid_phone': 'దయచేసి చెల్లుబాటు అయ్యే ఫోన్ నంబర్ నమోదు చేయండి',
-      'user_not_found': 'ఈ నంబర్‌తో ఖాతా లేదు. దయచేసి మొదట నమోదు చేయండి.',
+      'user_not_found':
+          'ఈ నంబర్‌తో ఖాతా లేదు. దయచేసి మొదట నమోదు చేయండి.',
       'phone_already_registered': 'ఈ నంబర్ ఇప్పటికే నమోదైంది.',
-      'registration_success': 'నమోదు విజయవంతం! ఇప్పుడు మీరు లాగిన్ చేయవచ్చు.',
+      'registration_success':
+          'నమోదు విజయవంతం! ఇప్పుడు మీరు లాగిన్ చేయవచ్చు.',
       'smart_agriculture': 'స్మార్ట్ వ్యవసాయం',
-      'fill_all_fields': 'దయచేసి పేరు, గ్రామం మరియు ఫోన్ నంబర్ నమోదు చేయండి',
+      'fill_all_fields':
+          'దయచేసి పేరు, గ్రామం మరియు ఫోన్ నంబర్ నమోదు చేయండి',
+      'bluetooth': 'బ్లూటూత్',
+      'bt_connected': 'కనెక్ట్ అయింది',
+      'bt_disconnected': 'డిస్కనెక్ట్',
+      'bt_scanning': 'స్కాన్ అవుతోంది...',
+      'live_from_device': 'పరికరం నుండి లైవ్',
+      'demo_values': 'డెమో విలువలు',
     },
     'ta': {
       'app_title': 'ஸ்மார்ட் விவசாயம்',
@@ -261,12 +365,15 @@ class AppState extends ChangeNotifier {
       'optimal': 'உகந்த',
       'suitable': 'பொருத்தமான',
       'balanced': 'சமநிலை',
+      'low': 'குறைவு',
+      'high': 'அதிகம்',
       'home': 'முகப்பு',
       'sensors': 'சென்சார்கள்',
       'chatbot': 'சாட்போட்',
       'crops': 'பயிர்கள்',
       'live_updates': 'நேரடி புதுப்பிப்புகள் செயலில்',
       'temperature': 'வெப்பநிலை',
+      'humidity': 'காற்று ஈரப்பதம்',
       'nutrient_levels': 'ஊட்டச்சத்து அளவுகள் (NPK)',
       'nitrogen': 'நைட்ரஜன்',
       'phosphorus': 'பாஸ்பரஸ்',
@@ -310,15 +417,27 @@ class AppState extends ChangeNotifier {
       'register_here': 'இங்கே பதிவு செய்யுங்கள்',
       'login_here': 'இங்கே உள்நுழையவும்',
       'invalid_phone': 'செல்லுபடியான தொலைபேசி எண்ணை உள்ளிடவும்',
-      'user_not_found': 'இந்த எண்ணுடன் கணக்கு இல்லை. முதலில் பதிவு செய்யுங்கள்.',
-      'phone_already_registered': 'இந்த எண் ஏற்கனவே பதிவு செய்யப்பட்டுள்ளது.',
-      'registration_success': 'பதிவு வெற்றி! இப்போது நீங்கள் உள்நுழையலாம்.',
+      'user_not_found':
+          'இந்த எண்ணுடன் கணக்கு இல்லை. முதலில் பதிவு செய்யுங்கள்.',
+      'phone_already_registered':
+          'இந்த எண் ஏற்கனவே பதிவு செய்யப்பட்டுள்ளது.',
+      'registration_success':
+          'பதிவு வெற்றி! இப்போது நீங்கள் உள்நுழையலாம்.',
       'smart_agriculture': 'ஸ்மார்ட் விவசாயம்',
-      'fill_all_fields': 'தயவுசெய்து பெயர், கிராமம் மற்றும் தொலைபேசி எண்ணை நிரப்பவும்',
+      'fill_all_fields':
+          'தயவுசெய்து பெயர், கிராமம் மற்றும் தொலைபேசி எண்ணை நிரப்பவும்',
+      'bluetooth': 'புளூடூத்',
+      'bt_connected': 'இணைக்கப்பட்டது',
+      'bt_disconnected': 'துண்டிக்கப்பட்டது',
+      'bt_scanning': 'ஸ்கேன் செய்கிறது...',
+      'live_from_device': 'சாதனத்தில் இருந்து நேரடி',
+      'demo_values': 'டெமோ மதிப்புகள்',
     }
   };
 
   String getString(String key) {
-    return _localizedValues[_languageCode]?[key] ?? _localizedValues['en']![key]!;
+    return _localizedValues[_languageCode]?[key] ??
+        _localizedValues['en']![key] ??
+        key;
   }
 }
