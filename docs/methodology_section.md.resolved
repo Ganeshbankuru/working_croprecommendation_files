@@ -1,0 +1,212 @@
+# Methodology — Smart Agriculture Mobile Application Development
+
+> [!NOTE]
+> This is the methodology content for your research paper describing how the Smart Agriculture application was built. You can copy-paste the relevant sections into your paper and adjust the formatting (e.g., section numbering) as needed.
+
+---
+
+## Methodology
+
+### 3.1 System Overview
+
+The proposed system is a Smart Agriculture mobile application that integrates Internet of Things (IoT) sensor hardware with a cross-platform mobile application and a cloud-hosted Large Language Model (LLM) to provide real-time soil monitoring, AI-powered crop recommendations, and an intelligent chatbot assistant for farmers. The system comprises three principal components: (i) an ESP32-based IoT sensor node for soil data acquisition, (ii) a Flutter-based mobile application for data visualization and user interaction, and (iii) a cloud-deployed LLM API endpoint for AI-driven crop analysis and conversational assistance.
+
+### 3.2 Hardware Design — IoT Sensor Node
+
+The hardware component of the system was built using the ESP32 microcontroller (Espressif Systems), which was selected for its integrated Bluetooth Low Energy (BLE) capability, dual-core processing, and wide availability at low cost. The sensor node incorporates the following sensors:
+
+1. **Capacitive Soil Moisture Sensor** — Connected to GPIO pin 34 (ADC channel) for measuring volumetric soil moisture content. The analog readings (12-bit ADC resolution with 11dB attenuation) are mapped from the raw range of 3500–1200 to a percentage scale of 0–100%.
+
+2. **DS18B20 Digital Temperature Sensor** — Connected to GPIO pin 13 via the OneWire protocol for measuring soil temperature with a resolution of ±0.5°C.
+
+3. **DHT11 Humidity Sensor** — Connected to GPIO pin 27 for measuring ambient air humidity.
+
+4. **NPK Soil Nutrient Sensor (RS485-based)** — Connected via an RS485-to-TTL converter module (DE/RE control on GPIO pin 4) to UART2 (TX: GPIO 17, RX: GPIO 16) operating at 4800 baud rate. The sensor communicates using the Modbus RTU protocol, reading Nitrogen (N), Phosphorus (P), and Potassium (K) values from holding registers starting at address 0x001E.
+
+The ESP32 firmware was developed using the Arduino IDE and utilizes the following libraries: `ModbusMaster` for RS485/Modbus communication, `OneWire` and `DallasTemperature` for the DS18B20 temperature sensor, `DHT` for the humidity sensor, and the ESP32 BLE libraries (`BLEDevice`, `BLEServer`, `BLEUtils`, `BLE2902`) for Bluetooth communication.
+
+#### 3.2.1 BLE Communication Protocol
+
+The ESP32 operates as a BLE peripheral device advertising under the name "SmartAgri_ESP32". A custom BLE GATT (Generic Attribute Profile) service was defined with the following UUIDs:
+
+- **Service UUID:** `12345678-1234-1234-1234-123456789abc`
+- **Characteristic UUID:** `abcd1234-ab12-cd34-ef56-123456789abc`
+
+The characteristic supports both READ and NOTIFY properties. Sensor data is transmitted as a CSV-formatted ASCII string in the format: `"moisture,soilTemp,humidity,N,P,K"` (e.g., `"45,27.5,65.0,80,60,55"`). The sensor readings are sampled and transmitted every 2 seconds when a BLE client (the mobile application) is connected. Upon client disconnection, the device automatically resumes BLE advertising for reconnection.
+
+### 3.3 Mobile Application Development
+
+#### 3.3.1 Technology Stack
+
+The mobile application was developed using the **Flutter framework** (Google) with **Dart** as the programming language, targeting the **Android** platform. Flutter was chosen for its cross-platform capability, rich widget library, and high-performance rendering engine. The application was built using **Dart SDK version 3.10.0** and **Material Design 3** (Material You) for the user interface.
+
+The following Flutter packages (dependencies) were used:
+
+| Package | Version | Purpose |
+|---------|---------|---------|
+| `flutter_blue_plus` | ^1.35.2 | BLE scanning, connection, and data subscription with the ESP32 IoT device |
+| `permission_handler` | ^11.3.1 | Runtime permission management for Bluetooth and Location services on Android |
+| `http` | ^1.2.1 | HTTP client for sending requests to the cloud-hosted LLM API endpoint |
+| `shared_preferences` | ^2.2.2 | Lightweight persistent key-value storage for user credentials, API endpoint, and app settings |
+| `path_provider` | ^2.1.2 | Access to application document directories for local sensor data logging |
+| `cupertino_icons` | ^1.0.8 | iOS-style icon assets |
+
+#### 3.3.2 Application Architecture
+
+The application follows a **singleton-based reactive state management** architecture. A central [AppState](file:///d:/project_4th_year/new_application/demo-22/lib/utils/app_state.dart#4-464) class, implemented as a singleton extending Flutter's `ChangeNotifier`, serves as the single source of truth for all application state, including sensor values, Bluetooth connection status, user preferences, language selection, and accessibility settings. All UI screens observe this state using `AnimatedBuilder` widgets, enabling automatic UI rebuilds whenever the underlying data changes.
+
+The application's codebase is organized into a modular directory structure:
+
+```
+lib/
+├── main.dart                    # App entry point, initialization
+├── screens/                     # UI screens
+│   ├── login_screen.dart        # Phone-based farmer login
+│   ├── register_screen.dart     # New farmer registration
+│   ├── main_layout.dart         # Tab-based navigation scaffold
+│   ├── home_screen.dart         # Dashboard with sensor overview
+│   ├── sensors_screen.dart      # Detailed sensor readings & data log
+│   ├── chatbot_screen.dart      # AI chatbot interface
+│   ├── crops_screen.dart        # AI crop recommendation engine
+│   └── settings_screen.dart     # API config, language, accessibility
+├── services/                    # Backend services
+│   ├── bluetooth_service.dart   # BLE communication with ESP32
+│   ├── llm_service.dart         # HTTP client for LLM API
+│   └── sensor_data_logger.dart  # Local data logging & prompt generation
+├── utils/                       # Utilities
+│   ├── app_state.dart           # Global reactive state management
+│   └── user_storage.dart        # Local user credential storage
+├── theme/
+│   └── app_theme.dart           # Custom Material theme & color system
+└── widgets/
+    └── common_background.dart   # Shared background widget
+```
+
+#### 3.3.3 User Authentication Module
+
+A lightweight local authentication system was implemented using `SharedPreferences` for persistent storage. Farmers register by providing their name, village, and mobile phone number. User records are serialized as JSON and stored locally on the device. Login is performed by matching the entered phone number against stored records. Upon successful authentication, the user's name is stored in the app state and displayed throughout the interface as a personalized greeting.
+
+#### 3.3.4 Bluetooth Low Energy (BLE) Communication Module
+
+The [BleService](file:///d:/project_4th_year/new_application/demo-22/lib/services/bluetooth_service.dart#13-260) class manages the entire BLE lifecycle, including:
+
+1. **Permission Handling** — Requests runtime permissions for `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, and `ACCESS_FINE_LOCATION` (required for Android 12+).
+2. **Device Scanning** — Initiates a 20-second BLE scan with fine location enabled, searching for devices matching the name "SmartAgri_ESP32" using case-insensitive, flexible pattern matching.
+3. **Connection Management** — Establishes a connection with a 10-second timeout, discovers GATT services, and subscribes to notifications on the sensor data characteristic.
+4. **Real-Time Data Reception** — Incoming BLE notifications are decoded from UTF-8, parsed as CSV values, and the six sensor parameters (moisture, soil temperature, humidity, N, P, K) are extracted and forwarded to the [AppState](file:///d:/project_4th_year/new_application/demo-22/lib/utils/app_state.dart#4-464) for UI updates and to the [SensorDataLogger](file:///d:/project_4th_year/new_application/demo-22/lib/services/sensor_data_logger.dart#8-169) for persistent logging.
+5. **Disconnection Handling** — Monitors the connection state and gracefully handles device disconnections, updating the UI accordingly.
+
+The following Android manifest permissions were declared:
+
+```xml
+<uses-permission android:name="android.permission.BLUETOOTH"/>
+<uses-permission android:name="android.permission.BLUETOOTH_ADMIN"/>
+<uses-permission android:name="android.permission.BLUETOOTH_SCAN"/>
+<uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+<uses-permission android:name="android.permission.INTERNET"/>
+```
+
+#### 3.3.5 Sensor Data Logging and Aggregation
+
+The [SensorDataLogger](file:///d:/project_4th_year/new_application/demo-22/lib/services/sensor_data_logger.dart#8-169) service implements a local data pipeline for collecting, storing, and aggregating sensor readings. Each sensor reading is timestamped (ISO 8601 format) and stored in an in-memory list, capped at 500 readings to prevent excessive memory usage. Every 10 readings, the data is persisted to a local JSON file (`sensor_log.json`) in the application's document directory using the `path_provider` package. On application startup, previously logged data is loaded from this file to maintain continuity across sessions.
+
+The logger computes averaged (mean) values across all stored readings for each sensor parameter. These aggregated values are used to generate a structured natural language prompt for the LLM-based crop recommendation system. The prompt follows a standardized template that includes the averaged soil conditions (moisture, temperature, humidity, N, P, K) along with explicit instructions for the LLM to respond in a specific JSON format:
+
+```
+[{"name":"CropName","score":"High","reason":"Brief reason"}, ...]
+```
+
+#### 3.3.6 LLM Integration for AI-Powered Features
+
+The [LlmService](file:///d:/project_4th_year/new_application/demo-22/lib/services/llm_service.dart#9-83) class provides an HTTP client for communicating with a user-configurable LLM API endpoint. The endpoint URL is entered and stored via the Settings screen and persisted using `SharedPreferences`. The service sends POST requests with the body formatted as `{"message": "<prompt>"}` and a Content-Type of `application/json`. A custom header `ngrok-skip-browser-warning: true` is included to bypass ngrok's interstitial page when using ngrok tunneling for development.
+
+The service supports a 120-second request timeout to accommodate LLM inference latency. Responses are parsed flexibly, supporting multiple common response formats (`response`, `message`, `text`, `reply`, `answer`, `output` fields) to ensure compatibility with various LLM serving backends. Comprehensive error handling is implemented, including detection of `SocketException`, `HttpException`, connection refusal, network unreachability, and timeout errors, with user-friendly error messages displayed for each case.
+
+Two AI-powered features utilize this service:
+
+1. **AI Crop Recommendation** — The Crops screen generates a structured prompt from averaged sensor data and sends it to the LLM. The response is parsed as a JSON array, and the top 5 recommended crops are displayed as ranked cards with crop name, suitability score (High/Medium/Low), and reasoning.
+
+2. **AI Chatbot** — The Chatbot screen provides a conversational interface where users can type free-text agricultural queries. Quick action chips for common topics (Crop Disease, Fertilizer Advice, Weather Info, Soil Health) are provided for ease of use. Messages are sent to the same LLM endpoint, and responses are displayed in a chat bubble interface with a typing indicator during inference.
+
+#### 3.3.7 User Interface Design
+
+The application's UI was designed with a farmer-friendly aesthetic using a custom color palette inspired by natural agricultural elements:
+
+| Color Name | Hex Code | Usage |
+|------------|----------|-------|
+| Farm Green | `#558B2F` | Primary actions, navigation highlights |
+| Farm Green Dark | `#33691E` | App bar, gradients |
+| Earth Brown | `#6D4C41` | Text, shadows |
+| Wheat Gold | `#FF8F00` | Temperature indicators, NPK highlights |
+| Cream | `#FFF8E1` | Scaffold background |
+| Terracotta | `#BF360C` | Warning/alert accents |
+| Sky Light | `#E8F5E9` | Card backgrounds, highlights |
+
+The application comprises the following primary screens, organized in a **bottom navigation bar** layout:
+
+1. **Home Screen (Dashboard)** — Displays a personalized welcome message, a hero image, and sensor overview cards for soil moisture, soil temperature, air humidity, and NPK levels. A Bluetooth status chip indicates whether data is streaming live from the IoT device or showing demo values.
+
+2. **Sensors Screen** — Provides detailed sensor readings with visual progress bars for each parameter. Includes an NPK nutrient breakdown and a "Data Collection Log" card showing the total number of logged readings with an option to view averaged collected data.
+
+3. **Chatbot Screen** — Features a scrollable chat interface with user and AI assistant message bubbles, quick action chips for common queries, and a text input bar with a send button.
+
+4. **Crops Screen** — Displays an AI crop analysis section with a summary of sensor data, a gradient "Get Crop Suggestions" button, and dynamically generated crop recommendation cards with ranking, suitability scores, and reasoning.
+
+5. **Settings Screen** — Allows configuration of the LLM API endpoint, language selection (English, Hindi, Tamil, Telugu), weather alert toggles, high contrast mode, and account sign-out functionality.
+
+#### 3.3.8 Multi-Language Support
+
+The application implements built-in internationalization supporting four languages: **English (en)**, **Hindi (hi)**, **Tamil (ta)**, and **Telugu (te)**. A static translation dictionary within the [AppState](file:///d:/project_4th_year/new_application/demo-22/lib/utils/app_state.dart#4-464) class maps language-specific strings for all UI labels, allowing farmers who are not proficient in English to use the application in their regional language. Language switching is immediate and does not require application restart, as the reactive state management system triggers UI rebuilds across all screens.
+
+#### 3.3.9 Accessibility Features
+
+The application includes several accessibility features to ensure usability for differently-abled farmers:
+
+1. **Large Text Mode** — Scales all text by a factor of 1.5× using `MediaQuery.textScaleFactor`.
+2. **High Contrast Mode** — Switches to a dark theme with high-contrast colors (black background, bright green text, and white elements) for improved visibility.
+3. **Screen Reader Support** — Placeholder for native screen reader integration.
+
+These options are accessible via a floating action button present on all main screens, opening a bottom sheet with toggle switches.
+
+### 3.4 System Communication Flow
+
+The end-to-end data flow of the system operates as follows:
+
+1. The ESP32 IoT sensor node reads soil moisture, temperature, humidity, and NPK values from the connected sensors every 2 seconds.
+2. The sensor data is formatted as a CSV string and transmitted via BLE notifications.
+3. The Flutter mobile application, running the [BleService](file:///d:/project_4th_year/new_application/demo-22/lib/services/bluetooth_service.dart#13-260), receives the BLE notifications, decodes the data, and parses the six sensor parameters.
+4. The parsed values update the central [AppState](file:///d:/project_4th_year/new_application/demo-22/lib/utils/app_state.dart#4-464), triggering real-time UI updates across all screens (Home Dashboard, Sensors).
+5. Simultaneously, the [SensorDataLogger](file:///d:/project_4th_year/new_application/demo-22/lib/services/sensor_data_logger.dart#8-169) logs each reading with a timestamp and periodically persists the data locally as a JSON file.
+6. When the user requests crop suggestions, the [SensorDataLogger](file:///d:/project_4th_year/new_application/demo-22/lib/services/sensor_data_logger.dart#8-169) computes averaged values from all stored readings and generates a structured natural language prompt.
+7. The prompt is sent as an HTTP POST request to the configured LLM API endpoint via the [LlmService](file:///d:/project_4th_year/new_application/demo-22/lib/services/llm_service.dart#9-83).
+8. The LLM processes the prompt and returns a JSON array of crop recommendations, which are parsed and displayed as ranked cards in the Crops screen.
+9. For the chatbot, user queries are sent to the same LLM endpoint, and the responses are displayed in real-time in the chat interface.
+
+### 3.5 Development Tools and Environment
+
+| Tool / Technology | Version / Details | Purpose |
+|-------------------|-------------------|---------|
+| Flutter SDK | 3.x (Dart SDK ^3.10.0) | Cross-platform mobile application framework |
+| Dart | ^3.10.0 | Programming language for Flutter |
+| Arduino IDE | Latest | ESP32 firmware development |
+| ESP32 DevKit | Espressif ESP32 | IoT microcontroller with built-in BLE |
+| Android Studio / VS Code | Latest | IDE for Flutter development |
+| Android SDK | API 34+ | Target platform |
+| Git | Latest | Version control |
+
+### 3.6 Testing and Deployment
+
+The application was tested on physical Android devices with the ESP32 sensor node to verify real-time BLE data transmission and UI updates. The LLM API endpoint was deployed as a cloud-hosted service and accessed over the internet via HTTP POST requests. The application was built as an Android APK using the `flutter build apk` command for deployment on farmers' smartphones.
+
+---
+
+> [!TIP]
+> **Suggested Figure Captions for your paper:**
+> - **Figure X:** System architecture diagram showing ESP32 sensor node, BLE communication, Flutter mobile app, and Cloud LLM API.
+> - **Figure X:** Application screenshot — Home Dashboard showing real-time sensor readings.
+> - **Figure X:** Application screenshot — AI-powered crop recommendation screen.
+> - **Figure X:** Application screenshot — AI chatbot interface for agricultural queries.
+> - **Figure X:** ESP32 circuit diagram with sensor connections.
+> - **Figure X:** BLE data flow sequence diagram.

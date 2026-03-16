@@ -1,0 +1,245 @@
+# LLM Fine-Tuning and Testing Module — Methodology Section
+
+> [!NOTE]
+> Copy-paste the content below into your methodology section. Adjust section numbers to fit your paper's structure.
+
+---
+
+## 3.X LLM Fine-Tuning and Testing
+
+### 3.X.1 Base Model Selection
+
+The base model selected for fine-tuning was **Meta-Llama 3.1 8B** (Meta AI), a decoder-only transformer-based large language model with 8.07 billion parameters. Llama 3.1 8B was chosen because of its strong general-purpose language understanding, open-source availability, and suitability for domain-specific adaptation through fine-tuning. The model uses a grouped query attention (GQA) mechanism with 32 attention heads, 32 transformer layers, and a vocabulary size of 128,256 tokens via the Byte-Pair Encoding (BPE) tokenizer.
+
+Since the full 8B parameter model requires approximately 16 GB of GPU memory in FP16 precision (and over 32 GB for training), direct full-parameter fine-tuning was not feasible on the available hardware. Therefore, a parameter-efficient fine-tuning approach was adopted.
+
+### 3.X.2 PEFT and QLoRA — The Fine-Tuning Approach
+
+**PEFT (Parameter-Efficient Fine-Tuning)** is a family of techniques that adapt large pre-trained models to specific tasks by training only a small subset of parameters instead of the entire model. This makes fine-tuning practical on limited hardware while preserving the model's pre-trained knowledge.
+
+Within PEFT, we used **QLoRA (Quantized Low-Rank Adaptation)**, which combines two key ideas:
+
+**1. 4-bit Quantization:** The pre-trained Llama 3.1 8B model weights were loaded in 4-bit NormalFloat (NF4) quantization using the `bitsandbytes` library. This compresses the original FP16 weights (16 bits per parameter) down to 4 bits per parameter, reducing the model's memory footprint from ~16 GB to ~4 GB. Quantization maps the continuous weight values into a small set of discrete levels, allowing the model to fit within the 15 GB VRAM of a Tesla T4 GPU.
+
+**2. Low-Rank Adaptation (LoRA):** Instead of updating all 8 billion parameters, LoRA inserts small trainable low-rank matrices (called adapters) into specific layers of the frozen base model. For a weight matrix **W** of size *d × d* in the original model, LoRA decomposes the weight update as:
+
+**ΔW = A × B**
+
+where **A** is of size *d × r* and **B** is of size *r × d*, with rank **r** being much smaller than *d*. During fine-tuning, only these small matrices A and B are trained, while the original model weights remain frozen. This drastically reduces the number of trainable parameters.
+
+In our configuration:
+- **Rank (r) = 16** — each adapter adds two small matrices of rank 16
+- **LoRA Alpha = 16** — a scaling factor that controls the magnitude of the adapter updates
+- **Target Modules:** LoRA adapters were injected into the query projection (`q_proj`), key projection (`k_proj`), value projection (`v_proj`), output projection (`o_proj`), and the MLP layers (`gate_proj`, `up_proj`, `down_proj`) of all 32 transformer layers
+- **Trainable Parameters:** 41,943,040 out of 8,072,204,288 total parameters — only **0.52%** of the model was trained
+
+This means the fine-tuning process modified only the small adapter weights while the original Llama model's knowledge remained intact. After training, these lightweight adapters (approximately 160 MB) are saved separately and loaded on top of the base model during inference.
+
+### 3.X.3 Training Dataset
+
+A custom crop recommendation dataset containing **51,300 conversation samples** was prepared in the form of user–assistant message pairs and hosted on an online model repository. Each sample follows a structured format where:
+
+**User prompt (input):** Contains soil sensor readings with values for Nitrogen (N), Phosphorus (P), Potassium (K), pH level, humidity percentage, and temperature in degrees Celsius. Each parameter includes both the measured value and the maximum range.
+
+**Assistant response (output):** Contains the recommended crop name, crop type (e.g., oil seeds, pulses, cereals), reasoning based on the soil conditions, suitable soil type, growing season (kharif/rabi), and water source requirement (rainfed/irrigated).
+
+**Example from the dataset:**
+
+*User:* "Soil has N=38.7 (max 40), P=34.5 (max 40), K=27.2 (max 40), pH=6.0 (max 8.0), humidity=94.1% (max 100), and temperature=34.6°C (max 35). Recommend the best crop and explain briefly."
+
+*Assistant:* "Based on your sensor readings, the recommended crop is **gingely**. **Why this crop?** Crop Type: This is a oil seeds. Ideal Conditions: Your readings match well for gingely, which thrives in silty loamy soil. Farming Awareness: This crop is usually grown in the kharif season and is typically supported through rainfed water sources."
+
+The dataset covers a wide variety of crops, soil conditions, and seasons, enabling the model to learn the mapping between different combinations of soil parameters and suitable crop recommendations.
+
+### 3.X.4 Dataset Preprocessing and Tokenization
+
+The dataset was preprocessed using the `datasets` library. Each conversation sample (user–assistant pair) was converted into the Llama 3.1 chat template format using the tokenizer's `apply_chat_template()` function. This wraps the messages with special tokens that Llama 3.1 uses to identify the roles:
+
+```
+<|start_header_id|>user<|end_header_id|>
+
+[User's soil sensor data prompt]<|eot_id|>
+<|start_header_id|>assistant<|end_header_id|>
+
+[Crop recommendation response]<|eot_id|>
+```
+
+These special header tokens tell the model where the user's input ends and where the assistant's response should begin. The tokenizer converts this formatted text into numerical token IDs that the model processes.
+
+A key training optimization used was **train-on-responses-only**, where the loss function was computed only on the assistant's response tokens. The user prompt tokens were masked during loss computation. This means the model learns to generate accurate crop recommendations given a soil data input, without wasting training effort on learning to reproduce the user's input.
+
+### 3.X.5 How the Fine-Tuning Process Works Internally
+
+When the training begins, the following process occurs at each training step:
+
+1. **Batch Formation:** A batch of 2 tokenized conversation samples is loaded into GPU memory. With gradient accumulation of 4 steps, the effective batch size becomes 8 samples per weight update.
+
+2. **Forward Pass:** The tokenized input (user prompt + assistant response) is passed through the frozen 4-bit quantized Llama model. At each LoRA-enabled layer, the output is computed as: **h = W_frozen(x) + ΔW(x)** where W_frozen is the original quantized weight and ΔW = A × B is the trainable adapter. The model predicts the next token at every position in the sequence.
+
+3. **Loss Computation:** The cross-entropy loss is calculated only on the assistant's response tokens by comparing the model's predicted next token with the actual next token in the training data. The user prompt tokens are excluded from this loss.
+
+4. **Backward Pass:** Gradients are computed and flow back through only the LoRA adapter matrices (A and B). The frozen base model weights receive no gradient updates. The `AdamW 8-bit` optimizer updates the adapter weights using a learning rate of 2×10⁻⁴.
+
+5. **Weight Update:** After every 4 gradient accumulation steps, the accumulated gradients are applied to update the LoRA adapter weights. This completes one effective training step.
+
+This process repeats for 5,000 training steps over 1 epoch. Through this repeated exposure to 51,300 crop recommendation examples, the LoRA adapters learn the patterns between soil sensor readings and appropriate crop recommendations.
+
+### 3.X.6 How the Model Learns Crop Recommendation Context
+
+The Llama 3.1 model does not "memorize" individual prompt-response pairs. Instead, through the fine-tuning process, the LoRA adapters learn **statistical patterns and associations** between soil parameters and crop suitability. Specifically:
+
+- The model learns that certain ranges of N, P, K values correspond to specific crop types (e.g., high nitrogen with moderate phosphorus suits cereals, while balanced NPK suits pulses).
+- It learns the relationship between temperature, humidity, and season-specific crops (e.g., high temperature and humidity favor kharif crops like rice).
+- It learns the structured response format — starting with the crop name, followed by crop type, reasoning, soil type, season, and water source.
+
+Since the LoRA adapters are injected into all attention layers (Q, K, V, O projections) and MLP layers, the model's ability to attend to and reason about soil parameters is enhanced throughout the entire network depth. The attention mechanism allows the model to focus on the relevant soil values in the input when generating each part of the recommendation.
+
+### 3.X.7 Training Configuration and Results
+
+The training was performed on a **cloud-based GPU platform** using a single **NVIDIA Tesla T4 GPU** (15 GB VRAM). The Unsloth library was used to accelerate the training by patching the model layers with optimized kernels and enabling smart gradient offloading.
+
+| Parameter | Value |
+|-----------|-------|
+| Base Model | Meta-Llama 3.1 8B (4-bit quantized) |
+| Fine-Tuning Method | QLoRA (via PEFT) |
+| LoRA Rank (r) | 16 |
+| LoRA Alpha | 16 |
+| Target Modules | q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj |
+| Trainable Parameters | 41,943,040 (0.52% of total) |
+| Dataset Size | 51,300 samples |
+| Batch Size | 2 per device × 4 gradient accumulation = 8 effective |
+| Max Sequence Length | 2,048 tokens |
+| Learning Rate | 2 × 10⁻⁴ |
+| Optimizer | AdamW 8-bit |
+| Precision | FP16 |
+| Training Steps | 5,000 |
+| Epochs | 1 |
+| Checkpoint Save Interval | Every 1,000 steps |
+| Training Duration | ~10 hours |
+| GPU | NVIDIA Tesla T4 (15 GB VRAM) |
+| Platform | Cloud GPU Platform |
+
+The training loss progression showed that the model converged effectively:
+
+| Step | Training Loss |
+|------|--------------|
+| 500 | 0.1613 |
+| 1,000 | 0.0650 |
+| 1,500 | 0.0570 |
+| 2,000 | 0.0562 |
+| 2,500 | 0.0556 |
+| 3,000 | 0.0556 |
+| 3,500 | 0.0553 |
+| 4,000 | 0.0554 |
+| 4,500 | 0.0552 |
+| 5,000 | 0.0552 |
+
+The training loss dropped rapidly from 0.1613 at step 500 to 0.0650 at step 1,000, indicating that the model quickly learned the crop recommendation patterns. The loss then stabilized around 0.055 from step 2,000 onwards, showing that the model had converged and learned the domain-specific knowledge effectively.
+
+### 3.X.8 Model Upload and Deployment
+
+After training, the fine-tuned LoRA adapter weights and the tokenizer were uploaded to a cloud-hosted model repository. Only the lightweight LoRA adapters (~160 MB) were saved, not the full 8B parameter base model. During inference, these adapters are downloaded and loaded on top of the base Llama 3.1 model to enable crop recommendation generation.
+
+### 3.X.9 Software Libraries Used
+
+| Library | Purpose |
+|---------|---------|
+| Unsloth | Optimized model loading, patching transformer layers for faster training, gradient offloading |
+| Transformers | Pre-trained model loading, tokenization, training argument configuration |
+| PEFT | LoRA adapter injection and management |
+| bitsandbytes | 4-bit NF4 quantization of base model weights |
+| TRL (Transformer Reinforcement Learning) | SFTTrainer for supervised fine-tuning with response-only training |
+| datasets | Loading and preprocessing the crop recommendation dataset |
+| PyTorch 2.5.1 | Deep learning framework and CUDA GPU computation |
+| xformers | Memory-efficient attention computation |
+
+### 3.X.10 Model Testing — Inference on Fine-Tuned Model
+
+After training, the fine-tuned model was tested on the same cloud GPU platform (NVIDIA Tesla T4 GPU) to validate its ability to generate accurate crop recommendations from unseen soil sensor inputs.
+
+The testing process involved loading the fine-tuned model and running inference with new soil data prompts. The model was loaded from the cloud repository containing the LoRA adapter weights. The framework automatically downloads the base Llama 3.1 8B model (~5.7 GB in 4-bit), applies the LoRA adapters (~168 MB), and merges them into the model for inference. The model was set to inference mode, which disables dropout layers and gradient computation to speed up generation. The Llama 3.1 chat template was applied to the tokenizer to ensure the input formatting matches what the model was trained on.
+
+### 3.X.11 How the Model Generates Crop Recommendations — Internal Inference Pipeline
+
+When a soil data prompt is given to the fine-tuned model, the following steps occur internally:
+
+**Step 1 — Prompt Formatting:** The user's input (e.g., soil sensor values) is wrapped in the Llama 3.1 chat template with special tokens:
+
+```
+<|start_header_id|>user<|end_header_id|>
+
+Soil has N=32.4 (max 40), P=28.2 (max 30)... Recommend the best crop.<|eot_id|>
+<|start_header_id|>assistant<|end_header_id|>
+
+```
+
+The `add_generation_prompt=True` flag adds the assistant header at the end, signaling the model to start generating the response.
+
+**Step 2 — Tokenization:** The formatted text is converted into numerical token IDs using the BPE tokenizer (vocabulary size: 128,256 tokens). For example, the word "Soil" might become token ID 47841, and "N=32.4" is broken into sub-tokens. The resulting tensor of token IDs is moved to the GPU.
+
+**Step 3 — Embedding Layer:** Each token ID is mapped to a 4096-dimensional vector (the model's hidden size) through the embedding layer. This creates a sequence of dense vectors representing the input.
+
+**Step 4 — Transformer Processing (32 Layers):** The embedded sequence passes through all 32 transformer layers. At each layer:
+
+- The **self-attention mechanism** (with LoRA adapters on Q, K, V, O projections) allows the model to relate different parts of the input. For example, the attention heads can focus on the nitrogen value "N=32.4" when deciding which crop category is suitable. The LoRA adapters on the attention layers modify how the model attends to soil parameters, based on the patterns learned during fine-tuning.
+
+- The **MLP (feed-forward) layers** (with LoRA adapters on gate, up, down projections) process the attended representations and add non-linear transformations. The LoRA adapters here encode the learned associations between soil parameter ranges and specific crop recommendations.
+
+At each layer, the output is computed as: **h = W_frozen(x) + (α/r) × A × B(x)**, where the frozen base model weights provide general language understanding and the LoRA adapters provide crop-specific domain knowledge.
+
+**Step 5 — Token Prediction:** After all 32 layers, the final hidden state passes through a linear head that produces logits (scores) over all 128,256 tokens in the vocabulary. A softmax function converts these logits into probabilities. The token with the highest probability is selected as the next generated token.
+
+**Step 6 — Autoregressive Generation:** The model generates one token at a time. Each newly generated token is appended to the input, and the model runs again to predict the next token. This continues until either a stop token (`<|eot_id|>`) is generated or the maximum token limit (128–200 tokens) is reached.
+
+**Step 7 — Decoding:** The generated token IDs are decoded back into human-readable text using the tokenizer. Special tokens are stripped, giving the final crop recommendation response.
+
+### 3.X.12 Test Results
+
+The model was tested with a soil data prompt that it had not seen during training. The following test case demonstrates the model's inference:
+
+**Test Input:**
+"Soil has N=32.4 (max 40), P=28.2 (max 30), K=28.1 (max 30), pH=6.4 (max 7.0), humidity=15.2% (max 20), and temperature=40.1°C (max 45). Recommend the best crop and explain briefly."
+
+**Model Output:**
+"Based on your sensor readings, the recommended crop is **geranium**. **Why this crop?** Crop Type: This is a medicinal plants. Ideal Conditions: Your readings (N=32.4, P=28.2, K=28.1, Temp=40.1°C, pH=6.4) match well for geranium, which thrives in Loamy soil. Farming Awareness: This crop is usually grown in the kharif season and is typically supported through rainfed water sources."
+
+The model correctly produced a structured response following the trained format — crop name, crop type, matching conditions, soil type, growing season, and water source. This shows that the LoRA adapters successfully captured the crop recommendation knowledge from the 51,300 training samples.
+
+The model was also tested in a conversational (multi-turn) mode where follow-up questions about crops, farming challenges, and ideal conditions were asked. The model provided coherent, contextually relevant responses using the conversation history, demonstrating its ability to maintain context across multiple exchanges.
+
+### 3.X.13 API Server Deployment for App Integration
+
+To serve the fine-tuned model as a REST API endpoint for the Flutter mobile application, a **FastAPI** server was developed. The server loads the fine-tuned LoRA model on startup, applies the Llama 3.1 chat template, and exposes two endpoints:
+
+- **POST /chat** — Accepts a single message (soil data or crop query) in JSON format `{"message": "..."}` and returns the model's response with generation time.
+- **POST /chat/conversation** — Accepts a list of conversation messages for multi-turn interactions, maintaining context across turns.
+
+The server formats the incoming message using the Llama 3.1 chat template (with system, user, and assistant header tokens), passes it through the model, decodes only the newly generated tokens (skipping the input prompt), and returns the response. Stop tokens (`<|eot_id|>` and `<|end_of_text|>`) are used to terminate generation cleanly.
+
+The server was deployed on a cloud GPU instance and exposed via a public URL. The Flutter application stores this endpoint URL in its settings and sends HTTP POST requests through the [LlmService](file:///d:/project_4th_year/new_application/demo-22/lib/services/llm_service.dart#9-83) class whenever crop suggestions or chatbot responses are needed.
+
+### 3.X.14 API Testing
+
+A comprehensive test suite was developed to validate the deployed API:
+
+| Test | Description | Status |
+|------|-------------|--------|
+| Health Check | Verifies server is running and model is loaded | Passed |
+| Single Chat | Sends soil data prompt and validates structured crop recommendation | Passed |
+| Error Handling | Sends empty message, expects HTTP 400 rejection | Passed |
+| Multi-turn Conversation | Sends follow-up questions, validates context retention | Passed |
+| Latency Benchmark | Measures average response time across 3 requests | Passed |
+
+The API was tested using both automated test scripts and manual testing via Swagger UI (`/docs` endpoint). The Flutter application was then configured with the API endpoint URL and tested end-to-end — sending real-time sensor data from the ESP32 IoT device through the mobile app to the LLM API and displaying the crop recommendations in the Crops screen.
+
+---
+
+> [!TIP]
+> **Suggested Figure Captions:**
+> - **Figure X:** QLoRA fine-tuning architecture — 4-bit quantized base model with LoRA adapters injected at attention and MLP layers.
+> - **Figure X:** Training loss curve over 5,000 steps showing model convergence.
+> - **Figure X:** Sample dataset entry showing user soil sensor input and assistant crop recommendation output.
+> - **Figure X:** End-to-end inference pipeline — sensor data → prompt → fine-tuned Llama model → crop recommendation.
+> - **Figure X:** Test output showing the model's crop recommendation for given soil parameters.
+> - **Figure X:** API server architecture — FastAPI serving the fine-tuned model with /chat and /health endpoints.
+> - **Figure X:** API test suite results — all 5 tests passed.

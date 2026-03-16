@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../utils/app_state.dart';
+import 'sensor_data_logger.dart';
 
 /// BLE Service UUIDs — must match ESP32 code
 const String kServiceUUID = "12345678-1234-1234-1234-123456789abc";
@@ -206,6 +207,16 @@ class BleService extends ChangeNotifier {
 
         // Update AppState with live values
         AppState.instance.updateSensorData(
+          moisture: moisture,
+          soilTemp: soilTemp,
+          humidity: humidity,
+          nitrogen: nitrogen,
+          phosphorus: phosphorus,
+          potassium: potassium,
+        );
+
+        // Log reading for analysis
+        SensorDataLogger.instance.logReading(
           moisture: moisture,
           soilTemp: soilTemp,
           humidity: humidity,

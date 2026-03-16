@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class AppState extends ChangeNotifier {
   static final AppState instance = AppState._();
@@ -13,6 +14,9 @@ class AppState extends ChangeNotifier {
 
   // Bluetooth & Sensor State
   bool _isBluetoothConnected = false;
+
+  // LLM API Endpoint
+  String _apiEndpoint = '';
 
   // Sensor values (defaults shown when Bluetooth is OFF)
   int _moisture = 45;
@@ -29,12 +33,28 @@ class AppState extends ChangeNotifier {
   String? get currentUserName => _currentUserName;
 
   bool get isBluetoothConnected => _isBluetoothConnected;
+  String get apiEndpoint => _apiEndpoint;
   int get moisture => _moisture;
   double get soilTemp => _soilTemp;
   double get humidity => _humidity;
   int get nitrogen => _nitrogen;
   int get phosphorus => _phosphorus;
   int get potassium => _potassium;
+
+  /// Load API endpoint from SharedPreferences
+  Future<void> loadApiEndpoint() async {
+    final prefs = await SharedPreferences.getInstance();
+    _apiEndpoint = prefs.getString('api_endpoint') ?? '';
+    notifyListeners();
+  }
+
+  /// Save API endpoint to SharedPreferences
+  Future<void> setApiEndpoint(String endpoint) async {
+    _apiEndpoint = endpoint.trim();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('api_endpoint', _apiEndpoint);
+    notifyListeners();
+  }
 
   // Actions
   void setLanguage(String code) {

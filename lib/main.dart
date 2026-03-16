@@ -2,8 +2,12 @@ import 'package:flutter/material.dart';
 import 'theme/app_theme.dart';
 import 'screens/login_screen.dart';
 import 'utils/app_state.dart';
+import 'services/sensor_data_logger.dart';
 
-void main() {
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await AppState.instance.loadApiEndpoint();
+  await SensorDataLogger.instance.loadFromFile();
   runApp(const MyApp());
 }
 
